@@ -6,6 +6,7 @@ node_modules/
 
 # Generated images
 generated-images/
+generated-images-smoke/
 
 # Environment files
 .env

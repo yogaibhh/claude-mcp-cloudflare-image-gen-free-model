@@ -1,1 +1,7 @@
+# LF everywhere: mcpb-contents.json records hashes of the packed files, and a
+# checkout that turns them into CRLF makes the freshness test fail on Windows.
+* text=auto eol=lf
+*.png binary
+*.mcpb binary
+
 example/* linguist-documentation

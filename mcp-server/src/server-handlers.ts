@@ -8,6 +8,8 @@ import type {
 } from "@modelcontextprotocol/server";
 import { ZodError } from "zod";
 import {
+  assetBudgetInputSchema,
+  assetBudgetOutputSchema,
   createAssetArgsSchema,
   createAssetInputSchema,
   createAssetOutputSchema,
@@ -15,6 +17,7 @@ import {
 import { formatErrorMessage } from "./runtime.js";
 import type { Logger } from "./runtime.js";
 import type {
+  AssetBudgetResponse,
   CreateAssetRequest,
   CreateAssetResponse,
 } from "./types.js";
@@ -32,6 +35,7 @@ type ToolContent =
 
 export interface MediaPipelineServiceLike {
   createAsset(request: CreateAssetRequest): Promise<CreateAssetResponse>;
+  getBudget(): AssetBudgetResponse;
   getOutputDirectory(): string;
 }
 
@@ -85,6 +89,28 @@ export const CREATE_ASSET_TOOL_CONFIG = {
   },
 } as const;
 
+export const ASSET_BUDGET_TOOL_NAME = "asset_budget";
+
+export const ASSET_BUDGET_TOOL_CONFIG = {
+  title: "Asset Budget",
+  description:
+    "Show how much of Cloudflare's free daily allocation create_asset has used today, how many more images fit per model, and when it resets. Reads a local file: it sends no request and costs nothing. Call it before planning a set of several assets.",
+  inputSchema: fromJsonSchema<unknown>(
+    assetBudgetInputSchema as unknown as JsonSchemaType,
+    passThroughJsonSchemaValidator
+  ),
+  outputSchema: fromJsonSchema<AssetBudgetResponse>(
+    assetBudgetOutputSchema as unknown as JsonSchemaType,
+    passThroughJsonSchemaValidator
+  ),
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+} as const;
+
 export function createToolCallResult(result: CreateAssetResponse) {
   return {
     isError: !result.success,
@@ -102,6 +128,38 @@ export function registerCreateAssetTool(
     CREATE_ASSET_TOOL_CONFIG,
     async (args: unknown) => handleCreateAssetToolCall(args, dependencies)
   );
+}
+
+export function registerAssetBudgetTool(
+  server: McpServer,
+  dependencies: CreateAssetToolDependencies
+) {
+  return server.registerTool(ASSET_BUDGET_TOOL_NAME, ASSET_BUDGET_TOOL_CONFIG, async () =>
+    handleAssetBudgetToolCall(dependencies)
+  );
+}
+
+export function handleAssetBudgetToolCall(dependencies: CreateAssetToolDependencies) {
+  let budget: AssetBudgetResponse;
+
+  try {
+    budget = dependencies.mediaPipelineService.getBudget();
+  } catch (error) {
+    dependencies.logger.error("Reading the daily usage failed", {
+      error: formatErrorMessage(error),
+    });
+    budget = {
+      success: false,
+      errorCode: "USAGE_UNREADABLE",
+      error: "The local usage file could not be read.",
+    };
+  }
+
+  return {
+    isError: !budget.success,
+    structuredContent: budget,
+    content: [{ type: "text" as const, text: JSON.stringify(budget, null, 2) }],
+  };
 }
 
 export async function handleCreateAssetToolCall(

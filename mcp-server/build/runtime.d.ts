@@ -8,6 +8,11 @@ export interface Logger {
 export declare function formatErrorMessage(error: unknown): string;
 export declare function parseLogLevel(value?: string): LogLevel;
 export declare function parseRequestTimeoutMs(value?: string): number;
+/**
+ * The cap protects against spending, so a value that cannot be read stops the
+ * program instead of being ignored.
+ */
+export declare function parseDailyNeuronCap(value?: string): number | undefined;
 export declare function getFallbackImageModels(configuredDefaultModel: GeminiModel): string[];
 export declare function resolveDefaultModel(availableModels: string[], configuredDefaultModel: GeminiModel): GeminiModel;
 export declare function parseImageProvider(value: string | undefined, geminiApiKey: string, openaiApiKey: string, cloudflareConfigured?: boolean): ImageProvider;

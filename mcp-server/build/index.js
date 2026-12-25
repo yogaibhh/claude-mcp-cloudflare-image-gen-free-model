@@ -3,8 +3,18 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { MediaPipelineService } from "./media-pipeline-service.js";
 import { createLogger, createRuntimeConfig, formatErrorMessage, hasAnyApiKey, } from "./runtime.js";
-import { registerCreateAssetTool } from "./server-handlers.js";
-const runtimeConfig = createRuntimeConfig();
+import { registerAssetBudgetTool, registerCreateAssetTool } from "./server-handlers.js";
+import { SERVER_VERSION } from "./version.js";
+function loadRuntimeConfig() {
+    try {
+        return createRuntimeConfig();
+    }
+    catch (error) {
+        createLogger("server").error("Invalid configuration", { error: formatErrorMessage(error) });
+        process.exit(1);
+    }
+}
+const runtimeConfig = loadRuntimeConfig();
 const logger = createLogger("server", runtimeConfig.logLevel);
 if (!hasAnyApiKey(runtimeConfig)) {
     logger.error("At least one provider is required: set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, GEMINI_API_KEY and/or OPENAI_API_KEY");
@@ -20,7 +30,7 @@ const mediaPipelineService = new MediaPipelineService(runtimeConfig, logger);
 function createServer() {
     const server = new McpServer({
         name: "media-pipeline",
-        version: "1.1.2",
+        version: SERVER_VERSION,
     }, {
         capabilities: {
             tools: {},
@@ -32,10 +42,8 @@ function createServer() {
             },
         },
     });
-    registerCreateAssetTool(server, {
-        mediaPipelineService,
-        logger,
-    });
+    registerCreateAssetTool(server, { mediaPipelineService, logger });
+    registerAssetBudgetTool(server, { mediaPipelineService, logger });
     return server;
 }
 // Start server

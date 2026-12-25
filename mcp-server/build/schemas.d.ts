@@ -13,6 +13,8 @@ export declare const createAssetArgsSchema: z.ZodObject<{
         "16:9": "16:9";
         "9:16": "9:16";
     }>>;
+    width: z.ZodOptional<z.ZodInt>;
+    height: z.ZodOptional<z.ZodInt>;
     background: z.ZodOptional<z.ZodEnum<{
         auto: "auto";
         transparent: "transparent";
@@ -60,7 +62,19 @@ export declare const createAssetInputSchema: {
         readonly aspectRatio: {
             readonly type: "string";
             readonly enum: readonly ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"];
-            readonly description: "Aspect ratio for the generated image. Use 16:9 for hero images/headers, 1:1 for thumbnails/social, 9:16 for mobile/stories. Default: 1:1.";
+            readonly description: "Aspect ratio for the generated image. Use 16:9 for hero images/headers, 1:1 for thumbnails/social, 9:16 for mobile/stories. Default: 1:1. For an exact pixel size use width and height instead.";
+        };
+        readonly width: {
+            readonly type: "integer";
+            readonly description: "Exact width in pixels, for slots with a fixed size such as a 1200x630 social card. Requires height and replaces aspectRatio. The image is generated a few pixels larger and cropped around its centre. Cloudflare models only: flux-2-klein accepts 256-1920 per side, lucid-origin up to 2500, phoenix-1.0 up to 2048, flux-1-schnell none.";
+            readonly minimum: 1;
+            readonly maximum: 4096;
+        };
+        readonly height: {
+            readonly type: "integer";
+            readonly description: "Exact height in pixels. Requires width; see width.";
+            readonly minimum: 1;
+            readonly maximum: 4096;
         };
         readonly background: {
             readonly type: "string";
@@ -74,7 +88,7 @@ export declare const createAssetInputSchema: {
         };
         readonly model: {
             readonly type: "string";
-            readonly description: "Optional model name for image generation. @cf/* models route to Cloudflare Workers AI (free daily allocation): @cf/black-forest-labs/flux-2-klein-4b (default, ~95 images/day free, accepts reference images), @cf/black-forest-labs/flux-2-klein-9b (higher quality, ~7/day), @cf/black-forest-labs/flux-1-schnell (square only, no references), @cf/leonardo/lucid-origin and @cf/leonardo/phoenix-1.0 (~3-4/day). gpt-image*/dall-e* models route to OpenAI; all other models route to Gemini. If omitted, the configured default provider's default model is used when available.";
+            readonly description: "Optional model name for image generation. @cf/* models route to Cloudflare Workers AI (free daily allocation): @cf/black-forest-labs/flux-2-klein-4b (default, ~95 images/day free, accepts reference images), @cf/black-forest-labs/flux-2-klein-9b (higher quality, ~7/day), @cf/black-forest-labs/flux-1-schnell (~57/day, square only, no references), @cf/leonardo/lucid-origin and @cf/leonardo/phoenix-1.0 (~2-3/day). gpt-image*/dall-e* models route to OpenAI; all other models route to Gemini. If omitted, the configured default provider's default model is used when available.";
             readonly minLength: 1;
             readonly maxLength: 256;
         };
@@ -100,6 +114,14 @@ export declare const createAssetOutputSchema: {
         readonly mimeType: {
             readonly type: "string";
             readonly description: "MIME type of the generated image.";
+        };
+        readonly width: {
+            readonly type: "integer";
+            readonly description: "Width of the saved image in pixels.";
+        };
+        readonly height: {
+            readonly type: "integer";
+            readonly description: "Height of the saved image in pixels.";
         };
         readonly prompt: {
             readonly type: "string";
@@ -132,6 +154,124 @@ export declare const createAssetOutputSchema: {
             readonly items: {
                 readonly type: "string";
             };
+        };
+        readonly usage: {
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly description: "What a Cloudflare request spent of the free daily allocation.";
+            readonly properties: {
+                readonly neurons: {
+                    readonly type: "number";
+                    readonly description: "Neurons this request cost.";
+                };
+                readonly source: {
+                    readonly type: "string";
+                    readonly enum: readonly ["reported", "estimated"];
+                    readonly description: "reported: Cloudflare's own figure for this request. estimated: Cloudflare gave none, so it was calculated.";
+                };
+                readonly trackedToday: {
+                    readonly type: "number";
+                    readonly description: "Neurons this tool has used today (UTC) on this computer.";
+                };
+                readonly estimatedRemaining: {
+                    readonly type: "number";
+                    readonly description: "Neurons left today as far as this tool knows. Other usage on the same account is not included.";
+                };
+                readonly resetsAt: {
+                    readonly type: "string";
+                    readonly description: "When the allocation resets (00:00 UTC).";
+                };
+            };
+            readonly required: readonly ["neurons", "source", "trackedToday", "estimatedRemaining", "resetsAt"];
+        };
+    };
+    readonly required: readonly ["success"];
+};
+export declare const assetBudgetInputSchema: {
+    readonly type: "object";
+    readonly additionalProperties: false;
+    readonly properties: {};
+};
+export declare const assetBudgetOutputSchema: {
+    readonly type: "object";
+    readonly additionalProperties: false;
+    readonly properties: {
+        readonly success: {
+            readonly type: "boolean";
+            readonly description: "Whether the budget could be read.";
+        };
+        readonly date: {
+            readonly type: "string";
+            readonly description: "UTC day the figures are for.";
+        };
+        readonly trackedNeurons: {
+            readonly type: "number";
+            readonly description: "Neurons this tool has used today on this computer.";
+        };
+        readonly trackedImages: {
+            readonly type: "integer";
+            readonly description: "Images this tool has generated today on this computer.";
+        };
+        readonly freeDailyNeurons: {
+            readonly type: "number";
+            readonly description: "Free allocation per account and day.";
+        };
+        readonly dailyCap: {
+            readonly type: "number";
+            readonly description: "CLOUDFLARE_DAILY_NEURON_CAP, when set.";
+        };
+        readonly estimatedRemaining: {
+            readonly type: "number";
+            readonly description: "Neurons left today as far as this tool knows.";
+        };
+        readonly quotaExhausted: {
+            readonly type: "boolean";
+            readonly description: "True when Cloudflare itself has answered that the allocation is used up.";
+        };
+        readonly resetsAt: {
+            readonly type: "string";
+            readonly description: "When the allocation resets (00:00 UTC).";
+        };
+        readonly resetsInMinutes: {
+            readonly type: "integer";
+            readonly description: "Minutes until the reset.";
+        };
+        readonly models: {
+            readonly type: "array";
+            readonly description: "Cost and remaining 1024x1024 images per model.";
+            readonly items: {
+                readonly type: "object";
+                readonly additionalProperties: false;
+                readonly properties: {
+                    readonly model: {
+                        readonly type: "string";
+                    };
+                    readonly neuronsPerImage: {
+                        readonly type: "number";
+                    };
+                    readonly costBasis: {
+                        readonly type: "string";
+                        readonly enum: readonly ["measured", "pricing-page"];
+                        readonly description: "measured: matches what Cloudflare reported for real requests. pricing-page: calculated from published rates only.";
+                    };
+                    readonly imagesLeft: {
+                        readonly type: "integer";
+                    };
+                };
+                readonly required: readonly ["model", "neuronsPerImage", "costBasis", "imagesLeft"];
+            };
+        };
+        readonly note: {
+            readonly type: "string";
+            readonly description: "What the figures do and do not include.";
+        };
+        readonly error: {
+            readonly type: "string";
+            readonly description: "Human-readable error message when success is false.";
+        };
+        readonly errorCode: {
+            readonly type: "string";
+            readonly description: "Stable error code for machine-readable handling.";
         };
     };
     readonly required: readonly ["success"];

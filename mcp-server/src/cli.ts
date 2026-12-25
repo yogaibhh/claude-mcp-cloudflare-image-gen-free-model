@@ -21,6 +21,7 @@ Options:
   -p, --prompt <text>        Image description (required)
   -o, --output <path>        Output file path (optional, auto-generated if not provided)
   -a, --aspect-ratio <ratio> Aspect ratio: ${ASPECT_RATIOS.join(", ")} (default: 1:1)
+  -s, --size <WxH>           Exact size in pixels instead of a ratio, e.g. 1200x630 (Cloudflare only)
   -m, --model <model>        Model to use (@cf/* → Cloudflare, gpt-image*/dall-e* → OpenAI, others → Gemini; validated dynamically)
   -r, --reference-images <paths>  Reference image paths (PNG/JPEG/WebP, repeatable or comma-separated, max 5; Cloudflare klein: max 4, PNG/JPEG)
       --mask <path>          PNG mask marking the region to repaint (OpenAI only, requires --reference-images)
@@ -29,12 +30,14 @@ Options:
   -d, --output-dir <dir>     Output directory (default: current directory)
   -t, --timeout-ms <ms>      Request timeout in milliseconds (all providers)
   -l, --log-level <level>    Logging level: error, warn, info, debug
+      --budget               Show today's Cloudflare usage and what is left, without generating
   -h, --help                 Show this help message
 
 Environment (at least one provider required):
   CLOUDFLARE_ACCOUNT_ID      Your Cloudflare account ID (free Workers AI allocation)
   CLOUDFLARE_API_TOKEN       Cloudflare API token with the Workers AI permission
   CLOUDFLARE_DEFAULT_MODEL   Preferred default Cloudflare model (optional, default @cf/black-forest-labs/flux-2-klein-4b)
+  CLOUDFLARE_DAILY_NEURON_CAP  Refuse images past this many neurons a day (optional)
   GEMINI_API_KEY             Your Gemini API key
   OPENAI_API_KEY             Your OpenAI API key
   GEMINI_DEFAULT_MODEL       Preferred default model (optional)
@@ -43,14 +46,26 @@ Environment (at least one provider required):
   GEMINI_REQUEST_TIMEOUT_MS  Request timeout in milliseconds (optional)
   IMAGE_OUTPUT_DIR           Default output directory (overridden by --output-dir)
   MEDIA_PIPELINE_LOG_LEVEL   Logging level for stderr diagnostics (optional)
+  MEDIA_PIPELINE_STATE_DIR   Where daily usage is remembered (optional, default ~/.media-pipeline)
 
 Examples:
   node build/cli.bundle.js -p "A sunset over mountains" -o "./sunset.png"
   node build/cli.bundle.js --prompt "Hero image for tech startup" --aspect-ratio "16:9"
+  node build/cli.bundle.js -p "Clay mug on linen" --size 1200x630 -o "./og.jpg"
+  node build/cli.bundle.js --budget
   node build/cli.bundle.js -p "Product photo" --model gpt-image-2 -o "./product.png"
   node build/cli.bundle.js -p "Empty state illustration" -m @cf/black-forest-labs/flux-2-klein-9b -r "./approved-hero.png"
   node build/cli.bundle.js -p "Logo variant" -r "./ref1.png,./ref2.png" -r "./ref3.png"
 `);
+}
+
+function parseSize(value: string): { width: number; height: number } {
+  const match = /^(\d+)x(\d+)$/i.exec(value.trim());
+  if (!match) {
+    throw new Error(`--size must look like 1200x630; got "${value}"`);
+  }
+
+  return { width: Number(match[1]), height: Number(match[2]) };
 }
 
 async function main(): Promise<void> {
@@ -59,7 +74,8 @@ async function main(): Promise<void> {
       options: {
         prompt: { type: "string", short: "p" },
         output: { type: "string", short: "o" },
-        "aspect-ratio": { type: "string", short: "a", default: "1:1" },
+        "aspect-ratio": { type: "string", short: "a" },
+        size: { type: "string", short: "s" },
         model: { type: "string", short: "m" },
         "reference-images": { type: "string", short: "r", multiple: true },
         mask: { type: "string" },
@@ -68,6 +84,7 @@ async function main(): Promise<void> {
         "output-dir": { type: "string", short: "d" },
         "timeout-ms": { type: "string", short: "t" },
         "log-level": { type: "string", short: "l" },
+        budget: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
       strict: true,
@@ -79,6 +96,16 @@ async function main(): Promise<void> {
       process.exit(0);
     }
 
+    if (values.budget) {
+      // The service creates its output directory, which a read-only command must not do.
+      const config = createRuntimeConfig({ ...process.env, IMAGE_OUTPUT_DIR: process.cwd() });
+      const service = new MediaPipelineService(config, createLogger("cli", config.logLevel));
+      const budget = service.getBudget();
+      console.log(JSON.stringify(budget, null, 2));
+      process.exit(budget.success ? 0 : 1);
+    }
+
+    const size = values.size === undefined ? undefined : parseSize(values.size);
     const referenceImagesRaw = values["reference-images"] as string[] | undefined;
     const referenceImages = referenceImagesRaw
       ?.flatMap((entry) => entry.split(","))
@@ -88,7 +115,8 @@ async function main(): Promise<void> {
     const parsedArgs = createAssetArgsSchema.safeParse({
       prompt: values.prompt,
       outputPath: values.output,
-      aspectRatio: values["aspect-ratio"],
+      aspectRatio: values["aspect-ratio"] ?? (size ? undefined : "1:1"),
+      ...size,
       model: values.model,
       referenceImages: referenceImages && referenceImages.length > 0 ? referenceImages : undefined,
       mask: values.mask,
@@ -97,10 +125,13 @@ async function main(): Promise<void> {
     });
 
     if (!parsedArgs.success) {
+      const issue = parsedArgs.error.issues[0];
       console.log(JSON.stringify({
         success: false,
         errorCode: "VALIDATION_ERROR",
-        error: parsedArgs.error.issues[0]?.message || "Invalid CLI arguments",
+        error: issue
+          ? issue.code === "custom" ? `${issue.path.join(".")} ${issue.message}` : issue.message
+          : "Invalid CLI arguments",
       }));
       process.exit(1);
     }

@@ -77,6 +77,7 @@ function createFakeClient(result) {
 function createService(outputDirectory, env, overrides) {
   const config = createRuntimeConfig({
     IMAGE_OUTPUT_DIR: outputDirectory,
+    MEDIA_PIPELINE_STATE_DIR: path.join(outputDirectory, "state"),
     MEDIA_PIPELINE_LOG_LEVEL: "error",
     ...env,
   });

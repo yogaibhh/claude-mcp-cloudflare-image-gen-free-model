@@ -9,9 +9,20 @@ import {
   formatErrorMessage,
   hasAnyApiKey,
 } from "./runtime.js";
-import { registerCreateAssetTool } from "./server-handlers.js";
+import { registerAssetBudgetTool, registerCreateAssetTool } from "./server-handlers.js";
+import type { RuntimeConfig } from "./types.js";
+import { SERVER_VERSION } from "./version.js";
 
-const runtimeConfig = createRuntimeConfig();
+function loadRuntimeConfig(): RuntimeConfig {
+  try {
+    return createRuntimeConfig();
+  } catch (error) {
+    createLogger("server").error("Invalid configuration", { error: formatErrorMessage(error) });
+    process.exit(1);
+  }
+}
+
+const runtimeConfig = loadRuntimeConfig();
 const logger = createLogger("server", runtimeConfig.logLevel);
 
 if (!hasAnyApiKey(runtimeConfig)) {
@@ -33,7 +44,7 @@ function createServer(): McpServer {
   const server = new McpServer(
     {
       name: "media-pipeline",
-      version: "1.1.2",
+      version: SERVER_VERSION,
     },
     {
       capabilities: {
@@ -48,10 +59,8 @@ function createServer(): McpServer {
     }
   );
 
-  registerCreateAssetTool(server, {
-    mediaPipelineService,
-    logger,
-  });
+  registerCreateAssetTool(server, { mediaPipelineService, logger });
+  registerAssetBudgetTool(server, { mediaPipelineService, logger });
 
   return server;
 }

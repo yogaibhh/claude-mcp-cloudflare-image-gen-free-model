@@ -1,7 +1,7 @@
 {
   "name": "media-pipeline-mcp",
-  "version": "1.2.2",
-  "description": "MCP server for media asset processing with dual-provider image generation (Google Gemini + OpenAI)",
+  "version": "1.3.0",
+  "description": "MCP server for media asset processing with image generation through Cloudflare Workers AI (free FLUX.2), Google Gemini and OpenAI",
   "type": "module",
   "main": "build/bundle.js",
   "bin": {
@@ -19,7 +19,7 @@
     "smoke:test": "node scripts/smoke-test.mjs",
     "sync:version": "node scripts/sync-version.mjs",
     "check:version": "node scripts/sync-version.mjs --check",
-    "version": "node scripts/sync-version.mjs && git add manifest.json package-lock.json ../.claude-plugin/plugin.json ../.claude-plugin/marketplace.json",
+    "version": "node scripts/sync-version.mjs && git add manifest.json package-lock.json src/version.ts ../.claude-plugin/plugin.json ../.claude-plugin/marketplace.json",
     "pack:mcpb": "npm run check:version && npm run bundle && npm run smoke:test && mcpb pack . media-pipeline.mcpb && node scripts/pack-contents.mjs",
     "dev": "tsc --watch"
   },

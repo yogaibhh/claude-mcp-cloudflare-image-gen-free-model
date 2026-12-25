@@ -5,6 +5,16 @@ import {
   IMAGE_OUTPUT_FORMATS,
 } from "./types.js";
 
+const MAX_DIMENSION = 4096;
+
+const dimensionSchema = (side: "width" | "height") =>
+  z
+    .int(`${side} must be a whole number of pixels`)
+    .min(1, `${side} must be at least 1`)
+    .max(MAX_DIMENSION, `${side} must be at most ${MAX_DIMENSION}`)
+    .optional()
+    .describe(`Exact ${side} in pixels, used together with ${side === "width" ? "height" : "width"} instead of aspectRatio. Cloudflare models only`);
+
 export const createAssetArgsSchema = z
   .strictObject({
     prompt: z
@@ -46,6 +56,8 @@ export const createAssetArgsSchema = z
       .enum(ASPECT_RATIOS)
       .optional()
       .describe("Image aspect ratio (default: 1:1)"),
+    width: dimensionSchema("width"),
+    height: dimensionSchema("height"),
     background: z
       .enum(IMAGE_BACKGROUNDS)
       .optional()
@@ -63,6 +75,24 @@ export const createAssetArgsSchema = z
       .describe(
         "Model to use for generation (@cf/* route to Cloudflare Workers AI, gpt-image*/dall-e* to OpenAI, others to Gemini)"
       ),
+  })
+  .superRefine((args, context) => {
+    const hasWidth = args.width !== undefined;
+    const hasHeight = args.height !== undefined;
+
+    if (hasWidth !== hasHeight) {
+      context.addIssue({
+        code: "custom",
+        path: [hasWidth ? "height" : "width"],
+        message: "is required when the other side is set",
+      });
+    } else if (hasWidth && args.aspectRatio) {
+      context.addIssue({
+        code: "custom",
+        path: ["aspectRatio"],
+        message: "cannot be combined with width/height",
+      });
+    }
   });
 
 export const createAssetInputSchema = {
@@ -105,7 +135,20 @@ export const createAssetInputSchema = {
       type: "string",
       enum: [...ASPECT_RATIOS],
       description:
-        "Aspect ratio for the generated image. Use 16:9 for hero images/headers, 1:1 for thumbnails/social, 9:16 for mobile/stories. Default: 1:1.",
+        "Aspect ratio for the generated image. Use 16:9 for hero images/headers, 1:1 for thumbnails/social, 9:16 for mobile/stories. Default: 1:1. For an exact pixel size use width and height instead.",
+    },
+    width: {
+      type: "integer",
+      description:
+        "Exact width in pixels, for slots with a fixed size such as a 1200x630 social card. Requires height and replaces aspectRatio. The image is generated a few pixels larger and cropped around its centre. Cloudflare models only: flux-2-klein accepts 256-1920 per side, lucid-origin up to 2500, phoenix-1.0 up to 2048, flux-1-schnell none.",
+      minimum: 1,
+      maximum: MAX_DIMENSION,
+    },
+    height: {
+      type: "integer",
+      description: "Exact height in pixels. Requires width; see width.",
+      minimum: 1,
+      maximum: MAX_DIMENSION,
     },
     background: {
       type: "string",
@@ -122,7 +165,7 @@ export const createAssetInputSchema = {
     model: {
       type: "string",
       description:
-        "Optional model name for image generation. @cf/* models route to Cloudflare Workers AI (free daily allocation): @cf/black-forest-labs/flux-2-klein-4b (default, ~95 images/day free, accepts reference images), @cf/black-forest-labs/flux-2-klein-9b (higher quality, ~7/day), @cf/black-forest-labs/flux-1-schnell (square only, no references), @cf/leonardo/lucid-origin and @cf/leonardo/phoenix-1.0 (~3-4/day). gpt-image*/dall-e* models route to OpenAI; all other models route to Gemini. If omitted, the configured default provider's default model is used when available.",
+        "Optional model name for image generation. @cf/* models route to Cloudflare Workers AI (free daily allocation): @cf/black-forest-labs/flux-2-klein-4b (default, ~95 images/day free, accepts reference images), @cf/black-forest-labs/flux-2-klein-9b (higher quality, ~7/day), @cf/black-forest-labs/flux-1-schnell (~57/day, square only, no references), @cf/leonardo/lucid-origin and @cf/leonardo/phoenix-1.0 (~2-3/day). gpt-image*/dall-e* models route to OpenAI; all other models route to Gemini. If omitted, the configured default provider's default model is used when available.",
       minLength: 1,
       maxLength: 256,
     },
@@ -149,6 +192,14 @@ export const createAssetOutputSchema = {
     mimeType: {
       type: "string",
       description: "MIME type of the generated image.",
+    },
+    width: {
+      type: "integer",
+      description: "Width of the saved image in pixels.",
+    },
+    height: {
+      type: "integer",
+      description: "Height of the saved image in pixels.",
     },
     prompt: {
       type: "string",
@@ -182,6 +233,90 @@ export const createAssetOutputSchema = {
         type: "string",
       },
     },
+    usage: {
+      type: "object",
+      additionalProperties: false,
+      description: "What a Cloudflare request spent of the free daily allocation.",
+      properties: {
+        neurons: { type: "number", description: "Neurons this request cost." },
+        source: {
+          type: "string",
+          enum: ["reported", "estimated"],
+          description:
+            "reported: Cloudflare's own figure for this request. estimated: Cloudflare gave none, so it was calculated.",
+        },
+        trackedToday: {
+          type: "number",
+          description: "Neurons this tool has used today (UTC) on this computer.",
+        },
+        estimatedRemaining: {
+          type: "number",
+          description:
+            "Neurons left today as far as this tool knows. Other usage on the same account is not included.",
+        },
+        resetsAt: { type: "string", description: "When the allocation resets (00:00 UTC)." },
+      },
+      required: ["neurons", "source", "trackedToday", "estimatedRemaining", "resetsAt"],
+    },
+  },
+  required: ["success"],
+} as const;
+
+export const assetBudgetInputSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {},
+} as const;
+
+export const assetBudgetOutputSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    success: { type: "boolean", description: "Whether the budget could be read." },
+    date: { type: "string", description: "UTC day the figures are for." },
+    trackedNeurons: {
+      type: "number",
+      description: "Neurons this tool has used today on this computer.",
+    },
+    trackedImages: {
+      type: "integer",
+      description: "Images this tool has generated today on this computer.",
+    },
+    freeDailyNeurons: { type: "number", description: "Free allocation per account and day." },
+    dailyCap: { type: "number", description: "CLOUDFLARE_DAILY_NEURON_CAP, when set." },
+    estimatedRemaining: {
+      type: "number",
+      description: "Neurons left today as far as this tool knows.",
+    },
+    quotaExhausted: {
+      type: "boolean",
+      description: "True when Cloudflare itself has answered that the allocation is used up.",
+    },
+    resetsAt: { type: "string", description: "When the allocation resets (00:00 UTC)." },
+    resetsInMinutes: { type: "integer", description: "Minutes until the reset." },
+    models: {
+      type: "array",
+      description: "Cost and remaining 1024x1024 images per model.",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          model: { type: "string" },
+          neuronsPerImage: { type: "number" },
+          costBasis: {
+            type: "string",
+            enum: ["measured", "pricing-page"],
+            description:
+              "measured: matches what Cloudflare reported for real requests. pricing-page: calculated from published rates only.",
+          },
+          imagesLeft: { type: "integer" },
+        },
+        required: ["model", "neuronsPerImage", "costBasis", "imagesLeft"],
+      },
+    },
+    note: { type: "string", description: "What the figures do and do not include." },
+    error: { type: "string", description: "Human-readable error message when success is false." },
+    errorCode: { type: "string", description: "Stable error code for machine-readable handling." },
   },
   required: ["success"],
 } as const;

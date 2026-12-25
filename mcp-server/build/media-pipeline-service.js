@@ -1,6 +1,10 @@
 import { GeminiImageClient, fetchImageModels } from "./gemini-client.js";
 import { OpenAIImageClient, fetchOpenAIImageModels } from "./openai-client.js";
-import { CloudflareImageClient, CLOUDFLARE_IMAGE_MODEL_IDS, } from "./cloudflare-client.js";
+import { buildBudgetReport, describeAssetUsage, estimateRequestNeurons, } from "./cloudflare/budget.js";
+import { CloudflareImageClient } from "./cloudflare/client.js";
+import { CLOUDFLARE_IMAGE_MODEL_IDS } from "./cloudflare/models.js";
+import { CloudflareUsageLedger } from "./cloudflare/usage-ledger.js";
+import { readImageDimensions } from "./image-dimensions.js";
 import { ImageStorage } from "./image-storage.js";
 import { detectPngTransparency, loadReferenceImages, MAX_MASK_BYTES, } from "./reference-images.js";
 import { pathToFileURL } from "node:url";
@@ -15,6 +19,7 @@ export class MediaPipelineService {
     fetchGeminiModels;
     fetchOpenAIModels;
     imageStorage;
+    usageLedger;
     cachedModelContext = null;
     constructor(config, logger, modelCacheTtlMs = 15 * 60 * 1000, overrides) {
         this.config = config;
@@ -46,9 +51,59 @@ export class MediaPipelineService {
         this.fetchOpenAIModels =
             overrides?.fetchOpenAIModels ?? fetchOpenAIImageModels;
         this.imageStorage = new ImageStorage(config.outputDirectory);
+        this.usageLedger = new CloudflareUsageLedger({
+            directory: config.stateDirectory,
+            accountId: config.cloudflareAccountId,
+        });
     }
     getOutputDirectory() {
         return this.imageStorage.getOutputDirectory();
+    }
+    getBudget() {
+        if (!hasCloudflareCredentials(this.config)) {
+            return {
+                success: false,
+                errorCode: "PROVIDER_NOT_CONFIGURED",
+                error: `The daily budget only applies to Cloudflare, and ${getApiKeyEnvVarForProvider("cloudflare")} are not set.`,
+            };
+        }
+        return buildBudgetReport(this.usageLedger.today(), new Date(), this.config.cloudflareDailyNeuronCap);
+    }
+    /** Explains why a request would pass the user's own cap, or returns null. */
+    checkDailyCap(request, model) {
+        const cap = this.config.cloudflareDailyNeuronCap;
+        if (cap === undefined) {
+            return null;
+        }
+        const cost = estimateRequestNeurons(model, request);
+        const used = this.usageLedger.today().neurons;
+        return used + cost > cap
+            ? `This image needs about ${cost} neurons, but ${used} of your own daily cap of ${cap} are already used. Nothing was sent. Raise CLOUDFLARE_DAILY_NEURON_CAP or wait for the reset at 00:00 UTC.`
+            : null;
+    }
+    /**
+     * Adds a finished Cloudflare request to today's usage. The image matters more
+     * than the bookkeeping, so a file that cannot be written only logs a warning.
+     */
+    trackUsage(model, generated) {
+        try {
+            if (generated.errorCode === "CLOUDFLARE_QUOTA_EXCEEDED") {
+                this.usageLedger.record("quota_exhausted", model, generated.usage?.neurons ?? 0);
+                return undefined;
+            }
+            if (!generated.usage) {
+                return undefined;
+            }
+            const { neurons, source } = generated.usage;
+            this.usageLedger.record(generated.success ? "image" : "failed", model, neurons);
+            return describeAssetUsage(neurons, source, this.usageLedger.today(), this.config.cloudflareDailyNeuronCap);
+        }
+        catch (error) {
+            this.logger.warn("Could not update the daily usage file", {
+                error: formatErrorMessage(error),
+            });
+            return undefined;
+        }
     }
     async discoverGeminiModels() {
         const warnings = [];
@@ -181,10 +236,41 @@ export class MediaPipelineService {
                 warnings,
             };
         }
+        const hasExactSize = request.width !== undefined && request.height !== undefined;
+        // An exact size replaces the aspect ratio, so reporting 1:1 would be wrong.
+        const reportedShape = hasExactSize
+            ? {}
+            : { aspectRatio: request.aspectRatio || "1:1" };
+        if (hasExactSize && provider !== "cloudflare") {
+            return {
+                success: false,
+                errorCode: "OPTION_UNSUPPORTED_BY_MODEL",
+                error: `width/height only work with Cloudflare models; use aspectRatio with ${selectedModel}.`,
+                prompt: request.prompt,
+                model: selectedModel,
+                outputDirectory: this.imageStorage.getOutputDirectory(),
+                warnings,
+            };
+        }
+        if (provider === "cloudflare") {
+            const capError = this.checkDailyCap(request, selectedModel);
+            if (capError) {
+                return {
+                    success: false,
+                    errorCode: "DAILY_CAP_REACHED",
+                    error: capError,
+                    prompt: request.prompt,
+                    ...reportedShape,
+                    model: selectedModel,
+                    outputDirectory: this.imageStorage.getOutputDirectory(),
+                    warnings,
+                };
+            }
+        }
         this.logger.info("Generating image", {
             provider,
             model: selectedModel,
-            aspectRatio: request.aspectRatio || "1:1",
+            ...(hasExactSize ? { width: request.width, height: request.height } : reportedShape),
             hasCustomOutputPath: Boolean(request.outputPath),
         });
         // Load reference images from disk if provided
@@ -263,6 +349,7 @@ export class MediaPipelineService {
             referenceImages,
             mask,
             aspectRatio: request.aspectRatio,
+            ...(hasExactSize ? { width: request.width, height: request.height } : {}),
             background: request.background,
             outputFormat: request.outputFormat,
             model: selectedModel,
@@ -271,6 +358,8 @@ export class MediaPipelineService {
         if (generated.warnings && generated.warnings.length > 0) {
             warnings.push(...generated.warnings);
         }
+        const usage = provider === "cloudflare" ? this.trackUsage(selectedModel, generated) : undefined;
+        const reportedUsage = usage ? { usage } : {};
         if (!generated.success || !generated.base64Data || !generated.mimeType) {
             if (generated.internalError) {
                 this.logger.warn("Image generation failed", {
@@ -284,10 +373,11 @@ export class MediaPipelineService {
                 errorCode: generated.errorCode || "IMAGE_GENERATION_FAILED",
                 error: generated.error || "Image generation failed",
                 prompt: request.prompt,
-                aspectRatio: request.aspectRatio || "1:1",
+                ...reportedShape,
                 model: selectedModel,
                 outputDirectory: this.imageStorage.getOutputDirectory(),
                 warnings,
+                ...reportedUsage,
             };
         }
         const saved = this.imageStorage.saveImage(generated.base64Data, request.outputPath, generated.mimeType);
@@ -303,11 +393,12 @@ export class MediaPipelineService {
                 errorCode: saved.errorCode || "FILE_SAVE_FAILED",
                 error: saved.error || "Failed to save generated image",
                 prompt: request.prompt,
-                aspectRatio: request.aspectRatio || "1:1",
+                ...reportedShape,
                 model: selectedModel,
                 mimeType: generated.mimeType,
                 outputDirectory: this.imageStorage.getOutputDirectory(),
                 warnings,
+                ...reportedUsage,
             };
         }
         const durationMs = Date.now() - startedAt;
@@ -322,11 +413,13 @@ export class MediaPipelineService {
             filePath: saved.filePath,
             resourceUri: pathToFileURL(saved.filePath).href,
             mimeType: generated.mimeType,
+            ...readImageDimensions(Buffer.from(generated.base64Data, "base64")),
             prompt: request.prompt,
-            aspectRatio: request.aspectRatio || "1:1",
+            ...reportedShape,
             model: selectedModel,
             outputDirectory: this.imageStorage.getOutputDirectory(),
             warnings: warnings.length > 0 ? warnings : undefined,
+            ...reportedUsage,
         };
     }
 }

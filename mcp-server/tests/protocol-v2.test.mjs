@@ -19,7 +19,7 @@ function createClient() {
   const client = new Client(
     {
       name: "media-pipeline-protocol-v2-test",
-      version: "1.1.2",
+      version: "1.0.0",
     },
     {
       // The v2 client defaults to the legacy handshake; pin the modern
@@ -39,8 +39,10 @@ test("v2: tools/list returns static metadata plus the configured cache hints", a
     await client.connect(transport);
     const toolList = await client.listTools();
 
-    assert.equal(toolList.tools.length, 1);
-    assert.equal(toolList.tools[0].name, "create_asset");
+    assert.deepEqual(
+      toolList.tools.map((tool) => tool.name),
+      ["create_asset", "asset_budget"]
+    );
     assert.equal(toolList.tools[0].title, "Create Asset");
     assert.equal(toolList.tools[0].inputSchema.additionalProperties, false);
     assert.equal(toolList.tools[0].outputSchema.additionalProperties, false);

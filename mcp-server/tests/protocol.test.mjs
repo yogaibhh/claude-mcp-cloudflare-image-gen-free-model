@@ -18,7 +18,7 @@ function createClient() {
 
   const client = new Client({
     name: "media-pipeline-protocol-test",
-    version: "1.1.2",
+    version: "1.0.0",
   });
 
   return { client, transport };
@@ -31,8 +31,10 @@ test("tools/list succeeds without model discovery and returns static metadata", 
     await client.connect(transport);
     const toolList = await client.listTools();
 
-    assert.equal(toolList.tools.length, 1);
-    assert.equal(toolList.tools[0].name, "create_asset");
+    assert.deepEqual(
+      toolList.tools.map((tool) => tool.name),
+      ["create_asset", "asset_budget"]
+    );
     assert.equal(toolList.tools[0].inputSchema.additionalProperties, false);
   } finally {
     await client.close();

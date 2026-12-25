@@ -20,7 +20,8 @@ const SOURCE_LABEL = "mcp-server/package.json";
 const SOURCE_FILE = path.join(serverDirectory, "package.json");
 
 /**
- * Each target names the file, how to read every version it holds, and a pattern
+ * Each target names the file, how to read every version it holds (from the
+ * parsed JSON, or from the raw text for a source file), and a pattern
  * matching exactly those version values in the raw text. `occurrences` states
  * how many matches the pattern must find, so a structural change to a file is
  * caught rather than silently under-applied.
@@ -44,6 +45,14 @@ const TARGETS = [
     occurrences: 1,
   },
   {
+    // The version the server announces to MCP clients.
+    label: "mcp-server/src/version.ts",
+    filePath: path.join(serverDirectory, "src", "version.ts"),
+    readText: (text) => [text.match(/SERVER_VERSION = "([^"]*)"/)?.[1]],
+    pattern: /(SERVER_VERSION = ")[^"]*(")/g,
+    occurrences: 1,
+  },
+  {
     label: ".claude-plugin/plugin.json",
     filePath: path.join(repositoryRoot, ".claude-plugin", "plugin.json"),
     read: (document) => [document.version],
@@ -61,7 +70,8 @@ const TARGETS = [
 ];
 
 function readVersions(target) {
-  return target.read(JSON.parse(fs.readFileSync(target.filePath, "utf8")));
+  const text = fs.readFileSync(target.filePath, "utf8");
+  return target.readText ? target.readText(text) : target.read(JSON.parse(text));
 }
 
 /**

@@ -1,24 +1,27 @@
 {
   "manifest_version": "0.3",
   "name": "media-pipeline",
-  "display_name": "Media Pipeline - AI Image Generation (Gemini + OpenAI)",
-  "version": "1.2.2",
-  "description": "Generate AI images locally through a bundled dual-provider MCP server and standalone CLI, powered by Google Gemini or OpenAI (gpt-image-2).",
-  "long_description": "A production-oriented MCP Bundle for local image generation workflows with dual-provider support for Google Gemini or OpenAI (gpt-image-2). The bundle exposes a create_asset MCP tool, validates requests defensively, uses bundled Node entry points for both the MCP server and the standalone CLI, and saves generated images directly to local disk for easy use in websites, documents, and presentations.",
+  "display_name": "Media Pipeline - AI Image Generation (free Cloudflare FLUX.2, Gemini, OpenAI)",
+  "version": "1.3.0",
+  "description": "Generate AI images from Claude with Cloudflare Workers AI's free daily allocation (FLUX.2). Google Gemini and OpenAI are optional paid providers.",
+  "long_description": "An MCP Bundle for image generation from Claude. It uses Cloudflare Workers AI by default, which includes 10,000 free neurons a day (about 95 images with FLUX.2 klein 4B), and can also use Google Gemini or OpenAI (gpt-image-2) when their keys are set. create_asset generates an image and saves it to disk; asset_budget shows how much of today's free allocation is used. A fork of guinacio/claude-image-gen.",
   "author": {
     "name": "Claude Image Gen",
     "url": "https://github.com/guinacio/claude-image-gen"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/guinacio/claude-image-gen.git"
+    "url": "https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model.git"
   },
-  "homepage": "https://github.com/guinacio/claude-image-gen",
-  "documentation": "https://github.com/guinacio/claude-image-gen#readme",
-  "support": "https://github.com/guinacio/claude-image-gen/issues",
+  "homepage": "https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model",
+  "documentation": "https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model#readme",
+  "support": "https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model/issues",
   "icon": "icon.png",
   "license": "MIT",
   "keywords": [
+    "cloudflare",
+    "workers-ai",
+    "flux",
     "gemini",
     "openai",
     "gpt-image",
@@ -34,6 +37,10 @@
       "command": "node",
       "args": ["${__dirname}/build/bundle.js"],
       "env": {
+        "CLOUDFLARE_ACCOUNT_ID": "${user_config.CLOUDFLARE_ACCOUNT_ID}",
+        "CLOUDFLARE_API_TOKEN": "${user_config.CLOUDFLARE_API_TOKEN}",
+        "CLOUDFLARE_DEFAULT_MODEL": "${user_config.CLOUDFLARE_DEFAULT_MODEL}",
+        "CLOUDFLARE_DAILY_NEURON_CAP": "${user_config.CLOUDFLARE_DAILY_NEURON_CAP}",
         "GEMINI_API_KEY": "${user_config.GEMINI_API_KEY}",
         "GEMINI_DEFAULT_MODEL": "${user_config.GEMINI_DEFAULT_MODEL}",
         "OPENAI_API_KEY": "${user_config.OPENAI_API_KEY}",
@@ -46,23 +53,48 @@
     }
   },
   "user_config": {
+    "CLOUDFLARE_ACCOUNT_ID": {
+      "type": "string",
+      "title": "Cloudflare Account ID",
+      "description": "Free option. In the Cloudflare dashboard open AI > Workers AI > Use REST API; the Account ID is shown there.",
+      "required": false
+    },
+    "CLOUDFLARE_API_TOKEN": {
+      "type": "string",
+      "title": "Cloudflare API Token",
+      "description": "Created on the same page with 'Create a Workers AI API Token'. Needed together with the Account ID.",
+      "required": false,
+      "sensitive": true
+    },
+    "CLOUDFLARE_DEFAULT_MODEL": {
+      "type": "string",
+      "title": "Default Cloudflare Model",
+      "description": "flux-2-klein-4b gives about 95 free images a day; flux-2-klein-9b looks better at about 7 a day.",
+      "default": "@cf/black-forest-labs/flux-2-klein-4b"
+    },
+    "CLOUDFLARE_DAILY_NEURON_CAP": {
+      "type": "string",
+      "title": "Daily Neuron Cap",
+      "description": "Optional. Refuse new images past this many neurons a day, for example 8000. Leave empty for no cap of your own.",
+      "required": false
+    },
     "GEMINI_API_KEY": {
       "type": "string",
       "title": "Gemini API Key",
-      "description": "Your Google Gemini API key. Get one at https://aistudio.google.com/apikey. At least one of the Gemini or OpenAI API keys must be provided.",
+      "description": "Your Google Gemini API key. Get one at https://aistudio.google.com/apikey. Only needed for Gemini models (paid).",
       "required": false,
       "sensitive": true
     },
     "GEMINI_DEFAULT_MODEL": {
       "type": "string",
-      "title": "Default Model",
+      "title": "Default Gemini Model",
       "description": "Preferred model for image generation. Available models are fetched dynamically from the Gemini API at runtime.",
       "default": "gemini-3-pro-image-preview"
     },
     "OPENAI_API_KEY": {
       "type": "string",
       "title": "OpenAI API Key",
-      "description": "Your OpenAI API key. Get one at https://platform.openai.com/api-keys. At least one of the Gemini or OpenAI API keys must be provided.",
+      "description": "Your OpenAI API key. Get one at https://platform.openai.com/api-keys. Only needed for OpenAI models (paid).",
       "required": false,
       "sensitive": true
     },
@@ -75,8 +107,8 @@
     "IMAGE_PROVIDER": {
       "type": "string",
       "title": "Default Provider",
-      "description": "Which provider (gemini or openai) to use when a request omits a model. Controls the default model's provider; explicit gpt-image*/dall-e* model names always route to OpenAI regardless of this setting.",
-      "default": "gemini"
+      "description": "Which provider (cloudflare, gemini or openai) to use when a request omits a model. A model name always routes to its own provider regardless of this setting.",
+      "default": "cloudflare"
     },
     "IMAGE_OUTPUT_DIR": {
       "type": "directory",
@@ -86,7 +118,7 @@
     "GEMINI_REQUEST_TIMEOUT_MS": {
       "type": "number",
       "title": "Request Timeout (ms)",
-      "description": "Maximum time to wait for image generation requests (applies to both Gemini and OpenAI)",
+      "description": "Maximum time to wait for image generation requests (applies to every provider)",
       "default": 60000,
       "min": 1000,
       "max": 300000
@@ -101,7 +133,11 @@
   "tools": [
     {
       "name": "create_asset",
-      "description": "Generate an image with Google Gemini or OpenAI (gpt-image-2), save it locally, and return the output path plus structured metadata."
+      "description": "Generate an image with Cloudflare Workers AI, Google Gemini or OpenAI, save it locally, and return the output path plus structured metadata."
+    },
+    {
+      "name": "asset_budget",
+      "description": "Show today's Cloudflare usage, how many images are left per model, and when the free allocation resets."
     }
   ],
   "compatibility": {
@@ -111,6 +147,7 @@
     }
   },
   "privacy_policies": [
+    "https://www.cloudflare.com/privacypolicy/",
     "https://policies.google.com/privacy",
     "https://openai.com/policies/privacy-policy"
   ]

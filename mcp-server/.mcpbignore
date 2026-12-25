@@ -12,7 +12,9 @@ tsconfig.json
 media-pipeline.mcpb
 build/*.d.ts
 build/cli.js
+build/cloudflare/
 build/gemini-client.js
+build/image-dimensions.js
 build/image-storage.js
 build/index.js
 build/media-pipeline-service.js
@@ -27,3 +29,5 @@ build/schemas.js
 build/server-handlers.js
 build/server-handlers.d.ts
 build/types.js
+build/version.js
+generated-images-smoke/

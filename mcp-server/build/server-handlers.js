@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fromJsonSchema } from "@modelcontextprotocol/server";
-import { createAssetArgsSchema, createAssetInputSchema, createAssetOutputSchema, } from "./schemas.js";
+import { assetBudgetInputSchema, assetBudgetOutputSchema, createAssetArgsSchema, createAssetInputSchema, createAssetOutputSchema, } from "./schemas.js";
 import { formatErrorMessage } from "./runtime.js";
 /**
  * Pass-through JSON Schema validator provider.
@@ -37,6 +37,19 @@ export const CREATE_ASSET_TOOL_CONFIG = {
         openWorldHint: true,
     },
 };
+export const ASSET_BUDGET_TOOL_NAME = "asset_budget";
+export const ASSET_BUDGET_TOOL_CONFIG = {
+    title: "Asset Budget",
+    description: "Show how much of Cloudflare's free daily allocation create_asset has used today, how many more images fit per model, and when it resets. Reads a local file: it sends no request and costs nothing. Call it before planning a set of several assets.",
+    inputSchema: fromJsonSchema(assetBudgetInputSchema, passThroughJsonSchemaValidator),
+    outputSchema: fromJsonSchema(assetBudgetOutputSchema, passThroughJsonSchemaValidator),
+    annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+    },
+};
 export function createToolCallResult(result) {
     return {
         isError: !result.success,
@@ -46,6 +59,30 @@ export function createToolCallResult(result) {
 }
 export function registerCreateAssetTool(server, dependencies) {
     return server.registerTool(CREATE_ASSET_TOOL_NAME, CREATE_ASSET_TOOL_CONFIG, async (args) => handleCreateAssetToolCall(args, dependencies));
+}
+export function registerAssetBudgetTool(server, dependencies) {
+    return server.registerTool(ASSET_BUDGET_TOOL_NAME, ASSET_BUDGET_TOOL_CONFIG, async () => handleAssetBudgetToolCall(dependencies));
+}
+export function handleAssetBudgetToolCall(dependencies) {
+    let budget;
+    try {
+        budget = dependencies.mediaPipelineService.getBudget();
+    }
+    catch (error) {
+        dependencies.logger.error("Reading the daily usage failed", {
+            error: formatErrorMessage(error),
+        });
+        budget = {
+            success: false,
+            errorCode: "USAGE_UNREADABLE",
+            error: "The local usage file could not be read.",
+        };
+    }
+    return {
+        isError: !budget.success,
+        structuredContent: budget,
+        content: [{ type: "text", text: JSON.stringify(budget, null, 2) }],
+    };
 }
 export async function handleCreateAssetToolCall(args, dependencies) {
     const parsedArgs = createAssetArgsSchema.safeParse(args ?? {});

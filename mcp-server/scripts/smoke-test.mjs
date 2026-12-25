@@ -24,7 +24,7 @@ const transport = new StdioClientTransport({
 
 const client = new Client({
   name: "media-pipeline-smoke-test",
-  version: "1.1.2",
+  version: "1.0.0",
 });
 
 try {
@@ -34,6 +34,10 @@ try {
   const createAssetTool = toolList.tools.find((tool) => tool.name === "create_asset");
 
   assert.ok(createAssetTool, "create_asset tool should be listed");
+  assert.ok(
+    toolList.tools.some((tool) => tool.name === "asset_budget"),
+    "asset_budget tool should be listed"
+  );
   assert.equal(createAssetTool.inputSchema.type, "object");
   assert.equal(createAssetTool.outputSchema?.type, "object");
   assert.equal(createAssetTool.outputSchema?.properties?.success?.type, "boolean");

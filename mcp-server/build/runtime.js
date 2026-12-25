@@ -30,11 +30,34 @@ export function parseRequestTimeoutMs(value) {
     }
     return Math.floor(parsed);
 }
-function resolveOutputDirectory(value) {
+/**
+ * Reads a setting, treating a placeholder the host left unexpanded (such as
+ * ${user_config.GEMINI_API_KEY} for a field the user skipped) as not set.
+ */
+function readSetting(value) {
+    const trimmed = value?.trim() ?? "";
+    return /^\$\{[^}]*\}$/.test(trimmed) ? "" : trimmed;
+}
+/**
+ * The cap protects against spending, so a value that cannot be read stops the
+ * program instead of being ignored.
+ */
+export function parseDailyNeuronCap(value) {
+    const setting = readSetting(value);
+    if (!setting) {
+        return undefined;
+    }
+    const cap = Number(setting);
+    if (!Number.isFinite(cap) || cap < 0) {
+        throw new Error(`CLOUDFLARE_DAILY_NEURON_CAP must be a number of neurons such as 8000; got "${setting}".`);
+    }
+    return cap;
+}
+function resolveDirectory(value, defaultName) {
     const homeDirectory = os.homedir();
     const trimmedValue = value?.trim();
     if (!trimmedValue) {
-        return path.join(homeDirectory, "generated-images");
+        return path.join(homeDirectory, defaultName);
     }
     const expandedValue = trimmedValue
         .replace(/\$\{HOME\}/g, homeDirectory)
@@ -43,7 +66,7 @@ function resolveOutputDirectory(value) {
         .replace(/%USERPROFILE%/g, homeDirectory)
         .replace(/^~(?=[\\/]|$)/, homeDirectory);
     if (expandedValue.includes("${")) {
-        return path.join(homeDirectory, "generated-images");
+        return path.join(homeDirectory, defaultName);
     }
     return path.isAbsolute(expandedValue)
         ? expandedValue
@@ -81,20 +104,22 @@ export function hasAnyApiKey(config) {
     return Boolean(config.geminiApiKey || config.openaiApiKey || hasCloudflareCredentials(config));
 }
 export function createRuntimeConfig(env = process.env) {
-    const geminiApiKey = env.GEMINI_API_KEY?.trim() ?? "";
-    const openaiApiKey = env.OPENAI_API_KEY?.trim() ?? "";
-    const cloudflareAccountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "";
-    const cloudflareApiToken = env.CLOUDFLARE_API_TOKEN?.trim() ?? "";
+    const geminiApiKey = readSetting(env.GEMINI_API_KEY);
+    const openaiApiKey = readSetting(env.OPENAI_API_KEY);
+    const cloudflareAccountId = readSetting(env.CLOUDFLARE_ACCOUNT_ID);
+    const cloudflareApiToken = readSetting(env.CLOUDFLARE_API_TOKEN);
     return {
         geminiApiKey,
         openaiApiKey,
         cloudflareAccountId,
         cloudflareApiToken,
-        geminiDefaultModel: env.GEMINI_DEFAULT_MODEL?.trim() || FALLBACK_IMAGE_MODELS[0],
-        openaiDefaultModel: env.OPENAI_DEFAULT_MODEL?.trim() || FALLBACK_OPENAI_IMAGE_MODELS[0],
-        cloudflareDefaultModel: env.CLOUDFLARE_DEFAULT_MODEL?.trim() || DEFAULT_CLOUDFLARE_IMAGE_MODEL,
+        geminiDefaultModel: readSetting(env.GEMINI_DEFAULT_MODEL) || FALLBACK_IMAGE_MODELS[0],
+        openaiDefaultModel: readSetting(env.OPENAI_DEFAULT_MODEL) || FALLBACK_OPENAI_IMAGE_MODELS[0],
+        cloudflareDefaultModel: readSetting(env.CLOUDFLARE_DEFAULT_MODEL) || DEFAULT_CLOUDFLARE_IMAGE_MODEL,
         defaultProvider: parseImageProvider(env.IMAGE_PROVIDER, geminiApiKey, openaiApiKey, Boolean(cloudflareAccountId && cloudflareApiToken)),
-        outputDirectory: resolveOutputDirectory(env.IMAGE_OUTPUT_DIR),
+        outputDirectory: resolveDirectory(env.IMAGE_OUTPUT_DIR, "generated-images"),
+        stateDirectory: resolveDirectory(env.MEDIA_PIPELINE_STATE_DIR, ".media-pipeline"),
+        cloudflareDailyNeuronCap: parseDailyNeuronCap(env.CLOUDFLARE_DAILY_NEURON_CAP),
         requestTimeoutMs: parseRequestTimeoutMs(env.GEMINI_REQUEST_TIMEOUT_MS),
         logLevel: parseLogLevel(env.MEDIA_PIPELINE_LOG_LEVEL),
     };

@@ -1,8 +1,13 @@
 # Claude Image Gen with a free Cloudflare model
 
+[![Test](https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model/actions/workflows/test.yml/badge.svg)](https://github.com/yogaibhh/claude-mcp-cloudflare-image-gen-free-model/actions/workflows/test.yml)
+
 Fork of [guinacio/claude-image-gen](https://github.com/guinacio/claude-image-gen) (MIT) that adds a **free Cloudflare Workers AI provider** and makes it the default, so Claude Code can generate UI assets without paying per image. The upstream Gemini and OpenAI providers still work when their keys are set.
 
-- **Models:** `@cf/black-forest-labs/flux-2-klein-4b` (default, roughly 95 images/day on the free allocation), `flux-2-klein-9b` (higher quality, ~7/day), `flux-1-schnell`, `@cf/leonardo/lucid-origin`, `@cf/leonardo/phoenix-1.0`. Any `@cf/*` model name routes to Cloudflare.
+- **Models:** `@cf/black-forest-labs/flux-2-klein-4b` (default, roughly 95 images/day on the free allocation), `flux-2-klein-9b` (higher quality, ~7/day), `flux-1-schnell` (~57/day, square only), `@cf/leonardo/lucid-origin`, `@cf/leonardo/phoenix-1.0`. Any `@cf/*` model name routes to Cloudflare.
+- **Daily budget:** every image reports what it cost, using Cloudflare's own figure. The `asset_budget` tool shows how many images are left today and when the allocation resets.
+- **Exact sizes:** ask for `width` and `height` (for example a 1200x630 social card) and get exactly that, up to 1920 px per side on klein.
+- **Errors that name the real cause:** "Cloudflare is busy" is retried and never reported as "quota used up", and a model that needs a paid plan is not reported as a bad token.
 - **Reference images** (klein models): up to 4, PNG/JPEG, scaled down automatically to fit 500×500. No transparent background, mask or output-format control on Cloudflare.
 - **Anti-slop skill:** the `image-generation` skill is rewritten around art direction: design tokens first, banned visual clichés, no text in images, consistent sets.
 - **Research notes:** pricing, model limits, alternatives evaluated, live test results and gotchas are in [docs/RESEARCH.md](docs/RESEARCH.md).
@@ -23,7 +28,76 @@ Fork of [guinacio/claude-image-gen](https://github.com/guinacio/claude-image-gen
    ```
 4. Fully restart Claude (on Windows, quit the desktop app from the system tray, not just the window) so the MCP server sees the new variables.
 
-Then ask Claude for an image asset, e.g. "generate a 16:9 hero image for this page". The rest of this README is the upstream documentation; its install commands point to the upstream repository.
+Then ask Claude for an image asset, e.g. "generate a 16:9 hero image for this page" or "make a 1200x630 social card".
+
+Already installed? Update with `claude plugin marketplace update media-pipeline-marketplace`, then `claude plugin update media-pipeline@media-pipeline-marketplace`, and restart Claude.
+
+**Claude Desktop extension:** download [`mcp-server/media-pipeline.mcpb`](mcp-server/media-pipeline.mcpb) from this repository, then open Settings → Extensions → Advanced settings → Install Extension, and enter the Account ID and token from step 1.
+
+## Daily budget
+
+Cloudflare gives each account 10,000 free neurons a day, resetting at 00:00 UTC. Ask Claude "how many images do I have left today?" or run:
+
+```bash
+node mcp-server/build/cli.bundle.js --budget
+```
+
+| Model | Neurons per 1024x1024 image | Free images a day | Figure from |
+|---|---|---|---|
+| `flux-2-klein-4b` | 104.2 | ~95 | real requests |
+| `flux-1-schnell` | 172.8 | ~57 | real requests |
+| `flux-2-klein-9b` | 1,363.64 | ~7 | pricing page |
+| `phoenix-1.0` | ~3,120 | ~3 | pricing page |
+| `lucid-origin` | ~3,744 | ~2 | pricing page |
+
+- The count covers images made **with this tool on this computer**. A Workers AI token cannot read the account's remaining allocation, so other Workers AI usage on the same account is not included. The [dashboard](https://dash.cloudflare.com/?to=/:account/ai/workers-ai) has the account total.
+- It is stored in `~/.media-pipeline` as one small file per day: time, model, neurons and a short hash of the account ID. Prompts are not stored.
+- klein bills by megapixel with a minimum of one, so a small image costs the same as 1024x1024 and a 1920x1080 image costs about twice as much.
+- On the Workers Paid plan, usage above the free allocation is billed. Set `CLOUDFLARE_DAILY_NEURON_CAP` (for example `10000`) and further images are refused before anything is sent. The cap uses the same local count, so it does not see usage from elsewhere.
+
+## Settings for Cloudflare
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLOUDFLARE_ACCOUNT_ID` | required | Account the Workers AI calls run on |
+| `CLOUDFLARE_API_TOKEN` | required | Token with the Workers AI permission |
+| `CLOUDFLARE_DEFAULT_MODEL` | `@cf/black-forest-labs/flux-2-klein-4b` | Model used when a request names none |
+| `CLOUDFLARE_DAILY_NEURON_CAP` | none | Refuse images that would pass this many neurons in a UTC day |
+| `MEDIA_PIPELINE_STATE_DIR` | `~/.media-pipeline` | Where the daily count is kept |
+
+## Cloudflare error codes
+
+| Code | Meaning | Retried |
+|---|---|---|
+| `CLOUDFLARE_QUOTA_EXCEEDED` | The daily free allocation is used up | no |
+| `CLOUDFLARE_BUSY` | The model is briefly out of capacity | up to 2 times |
+| `CLOUDFLARE_RATE_LIMITED` | Too many requests in a short time | up to 2 times |
+| `CLOUDFLARE_UNREACHABLE` | Could not connect to Cloudflare | up to 2 times |
+| `CLOUDFLARE_PAID_PLAN_REQUIRED` | The model needs the Workers Paid plan | no |
+| `CLOUDFLARE_ACCOUNT_RESTRICTED` | The account may not use the model | no |
+| `CLOUDFLARE_MODEL_UNAVAILABLE` | The model was removed or renamed | no |
+| `CLOUDFLARE_AUTH_ERROR` | Wrong account ID or token, or missing permission | no |
+| `CLOUDFLARE_API_ERROR` | Any other refusal or failure | only HTTP 5xx |
+| `DAILY_CAP_REACHED` | Your own `CLOUDFLARE_DAILY_NEURON_CAP` stopped it | no |
+| `INVALID_SIZE` | The model does not accept that width or height | no |
+
+A connection that drops after the request was sent is not retried, because Cloudflare may already have counted the image.
+
+## Cloudflare code layout
+
+```
+mcp-server/src/cloudflare/
+├── client.ts        # Sends the request, retries, checks the result
+├── models.ts        # Supported models and their limits
+├── sizing.ts        # Aspect ratios, exact sizes, cropping
+├── references.ts    # Scales reference images to fit
+├── errors.ts        # Turns API errors into clear codes
+├── neurons.ts       # Cost per model
+├── usage-ledger.ts  # Daily count on disk
+└── budget.ts        # What asset_budget reports
+```
+
+The rest of this README is the upstream documentation; its install commands point to the upstream repository.
 
 ---
 

@@ -22,7 +22,8 @@ The default provider is **Cloudflare Workers AI** on its free daily allocation, 
 
 1. **Read the project's design source**: `DESIGN.md`, `PRODUCT.md`, Tailwind config, CSS custom properties (`--color-*`), existing images in `public/`/`assets/`. Pull out the palette as **hex values**, the type personality, and the mood.
 2. **Write a one-paragraph style block**: medium, palette (hex), light, texture, framing. You will paste this block **verbatim** into every prompt of the set so the assets belong together.
-3. **List the assets you need** (slot, aspect ratio, file path) and show the list to the user before generating more than two or three.
+3. **List the assets you need** (slot, aspect ratio or exact size, file path) and show the list to the user before generating more than two or three.
+4. **Check the budget** with `asset_budget` (or `--budget` on the CLI) before a set of several images. It costs nothing. If the set does not fit in what is left, say so and agree on what to drop.
 
 If the project has no design source, ask the user for the mood and two or three reference sites, or propose a direction and confirm it first.
 
@@ -71,11 +72,13 @@ Describe the scene the way a photographer or illustrator would brief it: **concr
 |---|---|---|---|---|
 | `@cf/black-forest-labs/flux-2-klein-4b` **(default)** | ~95 | all aspect ratios | up to 4 | drafts and most assets |
 | `@cf/black-forest-labs/flux-2-klein-9b` | ~7 | all aspect ratios | up to 4 | final hero / key visuals |
-| `@cf/black-forest-labs/flux-1-schnell` | ~170 | square only | none | quick throwaway tests |
-| `@cf/leonardo/lucid-origin` | ~3 | all aspect ratios | none | photographic alternative |
-| `@cf/leonardo/phoenix-1.0` | ~4 | all aspect ratios | none | alternative illustration look |
+| `@cf/black-forest-labs/flux-1-schnell` | ~57 | square only | none | rarely: costs more than klein-4b |
+| `@cf/leonardo/lucid-origin` | ~2 | all aspect ratios | none | photographic alternative |
+| `@cf/leonardo/phoenix-1.0` | ~3 | all aspect ratios | none | alternative illustration look |
 
-Sizes are ~1 megapixel (16:9 → 1280×720, 1:1 → 1024×1024). Paid fallbacks: any `gpt-image*` model (needs `OPENAI_API_KEY`) or Gemini models (needs `GEMINI_API_KEY`); use them only when the user asks or needs transparent backgrounds or reliable in-image text.
+Aspect ratios give ~1 megapixel (16:9 → 1280×720, 1:1 → 1024×1024). For a slot with a fixed size use `width` and `height` instead: 1200×630 social card, 1920×1080 full-width hero (about twice the cost of 1280×720). Below 1 megapixel nothing gets cheaper, so generate large and let the page scale it down.
+
+Paid fallbacks: any `gpt-image*` model (needs `OPENAI_API_KEY`) or Gemini models (needs `GEMINI_API_KEY`); use them only when the user asks or needs transparent backgrounds or reliable in-image text.
 
 ## Running it
 
@@ -92,26 +95,32 @@ node "${CLAUDE_PLUGIN_ROOT}/mcp-server/build/cli.bundle.js" \
 | Flag | Default | Notes |
 |---|---|---|
 | `--prompt, -p` | required | |
-| `--aspect-ratio, -a` | 1:1 | 16:9 hero/header · 4:3 or 3:2 sections · 1:1 cards · 9:16 mobile · 1200×630 OG → use 16:9 and crop |
+| `--aspect-ratio, -a` | 1:1 | 16:9 hero/header · 4:3 or 3:2 sections · 1:1 cards · 9:16 mobile |
+| `--size, -s` | – | exact pixels such as `1200x630`, instead of a ratio; Cloudflare only (MCP tool: `width` + `height`) |
+| `--budget` | – | today's usage and images left; generates nothing |
 | `--model, -m` | `CLOUDFLARE_DEFAULT_MODEL` | see table above |
 | `--reference-images, -r` | – | Cloudflare klein: max 4, PNG/JPEG, auto-scaled to fit 500×500 |
 | `--output-dir, -d` / `--output, -o` | cwd / generated name | use descriptive kebab-case file names |
 | `--background`, `--mask`, `--output-format` | – | OpenAI only; Cloudflare rejects transparent backgrounds and masks |
 
-The CLI prints JSON: `{"success": true, "filePath": "...", "warnings": [...]}` or `{"success": false, "errorCode": "...", "error": "..."}`.
+The CLI prints JSON: `{"success": true, "filePath": "...", "width": 1200, "height": 630, "usage": {...}, "warnings": [...]}` or `{"success": false, "errorCode": "...", "error": "..."}`.
 
 | errorCode | What to do |
 |---|---|
 | `CLOUDFLARE_QUOTA_EXCEEDED` | Stop generating. Tell the user the free budget resets at 00:00 UTC; don't retry in a loop. |
+| `CLOUDFLARE_BUSY`, `CLOUDFLARE_RATE_LIMITED`, `CLOUDFLARE_UNREACHABLE` | Already retried. The quota is **not** the problem, so don't tell the user it is. Wait a minute, then try once more. |
+| `CLOUDFLARE_PAID_PLAN_REQUIRED`, `CLOUDFLARE_MODEL_UNAVAILABLE` | Use `flux-2-klein-4b`, and tell the user why the model changed. |
+| `DAILY_CAP_REACHED` | The user's own `CLOUDFLARE_DAILY_NEURON_CAP` stopped it. Tell them; never raise it yourself. |
 | `CLOUDFLARE_AUTH_ERROR` | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` are wrong or the token lacks Workers AI permission. |
 | `OPTION_UNSUPPORTED_BY_MODEL` | Drop the option, or ask the user before switching to a paid provider. |
+| `INVALID_SIZE` | Stay within the model's range (klein: 256 to 1920 per side). |
 | `TOO_MANY_REFERENCE_IMAGES` | Use a klein model, or fewer references. |
 
 ## Step 4: Integrate properly
 
 - Save into the project's real asset folder (`public/images/`, `src/assets/`), not the repo root.
-- Write meaningful `alt` text describing the image's role, and set `width`/`height` to avoid layout shift.
+- Write meaningful `alt` text describing the image's role, and set `width`/`height` from the result to avoid layout shift.
 - Put headline text in HTML over the image, never baked into it.
-- Tell the user which assets were generated and with which model, so they can regenerate or replace them later.
+- Tell the user which assets were generated and with which model, so they can replace them later. The same prompt never returns the same picture twice, so keep the files.
 
 Pairs with the `design-taste-frontend` skill (layout, typography, motion); this skill covers imagery only. More prompt vocabulary: [references/prompt-crafting.md](references/prompt-crafting.md)

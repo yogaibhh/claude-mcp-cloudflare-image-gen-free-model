@@ -35,14 +35,14 @@ Endpoint: `POST https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/ru
 
 | Model | Request format | Size | References | Neuron cost (official) | ≈ free images/day at 1024×1024 |
 |---|---|---|---|---|---|
-| `@cf/black-forest-labs/flux-2-klein-4b` | **multipart/form-data** (even for a bare prompt) | `width`/`height` 256-1920 | up to 4 (`input_image_0..3`), each **smaller than 512×512** | 5.37/input tile + 26.05/output 512² tile | ~95 |
-| `@cf/black-forest-labs/flux-2-klein-9b` | multipart | 256-1920 | up to 4 | 1363.64 first MP + 181.82 per extra MP | ~7 |
+| `@cf/black-forest-labs/flux-2-klein-4b` | **multipart/form-data** (even for a bare prompt) | `width`/`height` 256-1920 | up to 4 (`input_image_0..3`), each **smaller than 512×512** | 104.20/MP (minimum 1 MP) + 21.48 per reference MP | ~95 |
+| `@cf/black-forest-labs/flux-2-klein-9b` | multipart | 256-1920 | up to 4 | 1363.64 first MP + 181.82 per extra MP + 181.82 per reference MP | ~7 |
 | `@cf/black-forest-labs/flux-2-dev` | multipart | | up to 4 | 18.75/input tile/step + 37.5/output tile/step | very few (not wired in) |
-| `@cf/black-forest-labs/flux-1-schnell` | JSON `{prompt, steps≤8}`, `additionalProperties: false` (sending a size is a 400) | fixed square | none | 4.8/tile + 9.6/step | ~170 |
-| `@cf/leonardo/lucid-origin` | JSON, `width`/`height` ≤2500 | | none | 636/tile + 12/step | ~3 |
-| `@cf/leonardo/phoenix-1.0` | JSON, `width`/`height` ≤2048, `negative_prompt` | | none | 530/tile + 10/step | ~4 |
+| `@cf/black-forest-labs/flux-1-schnell` | JSON `{prompt, steps≤8}`, `additionalProperties: false` (sending a size is a 400) | fixed square | none | 4.8/tile + 9.6/step **per tile** (see section 7) | ~57 |
+| `@cf/leonardo/lucid-origin` | JSON, `width`/`height` ≤2500 | | none | 636/tile + 12/step | ~2 |
+| `@cf/leonardo/phoenix-1.0` | JSON, `width`/`height` ≤2048, `negative_prompt` | | none | 530/tile + 10/step | ~3 |
 
-Daily counts are estimates from the per-tile prices; real cost depends on size and steps.
+Table updated 2026-12-25. The klein-4b and schnell counts match what Cloudflare billed for real requests; the others are calculated from the pricing page. For the Leonardo models this assumes the step price applies per tile, as it does for schnell, and 25 steps.
 
 Not available: Cloudflare's OpenAI-compatible endpoints cover chat, embeddings and responses only, **not** `/v1/images/generations`, so generic "OpenAI-compatible image" MCP servers cannot point at Cloudflare directly. Transparent backgrounds and masks are not supported by any of these models.
 
@@ -88,13 +88,31 @@ Roughly 10 images used well under 30% of one day's free allocation.
 - `setx NAME "value"` writes a **user** environment variable (registry, not a folder). Only processes started afterwards see it.
 - The Claude desktop app keeps running in the system tray. Closing the window is not enough: **quit it from the tray** and reopen, or the plugin's MCP server starts without the variables and fails to connect.
 - Opening this repo itself as a Claude Code project also loads the root `.mcp.json` as a project server, which fails there because `${CLAUDE_PLUGIN_ROOT}` is only defined for installed plugins. Harmless.
-- `tests/pack-freshness.test.mjs` fails on a Windows checkout with `core.autocrlf=true` (the packed `.mcpb` bundle hashes LF files); it failed before any change in this fork.
+- `tests/pack-freshness.test.mjs` used to fail on a Windows checkout with `core.autocrlf=true`, because the packed `.mcpb` hashes LF files. Since 1.3.0 `.gitattributes` keeps LF on every system.
+
+## 7. Live checks for 1.3.0 (2026-12-25)
+
+- **Every response says what it cost.** The `cf-ai-neurons` header carries the exact figure. The daily budget is built on it.
+- **flux-1-schnell is not the cheap option.** One 1024×1024 image was billed 172.80 neurons. The pricing page reads as 4 tiles × 4.8 + 4 steps × 9.6 = 57.6, but the step price applies to every tile: 4 × (4.8 + 4 × 9.6) = 172.8. It costs more than klein-4b, is square only and takes no references. Earlier versions of these notes said ~170 images a day; it is ~57.
+- **klein-4b billing follows the megapixel formula exactly**:
+
+  | Request | Billed |
+  |---|---|
+  | 1200×624 | 104.20 (1 MP minimum) |
+  | 200×200 | 104.20 (1 MP minimum) |
+  | 1920×1088 | 207.59 |
+  | 1920×1080 with one 500×260 reference | 208.72 |
+
+- **klein rounds sizes down to a multiple of 16.** 1200×630 returned 1200×624, and 1920×1080 returned 1920×1072. For an exact size the tool asks for the next multiple up and crops the few extra pixels.
+- **`seed` does not reproduce an image on klein-4b.** Two requests with the same prompt, size and `seed=42` returned visibly different pictures (different glaze, cloth and background), although Cloudflare documents the parameter as "for reproducibility". The tool therefore has no seed option. Keep the file; do not count on regenerating it.
+- **A Workers AI token cannot read account usage.** The GraphQL dataset `aiInferenceAdaptiveGroups` answers "not authorized for that account" unless the token also has analytics access, hence the local count.
+- **HTTP 429 has two meanings.** Code 3036 is a used-up allocation, code 3040 is "capacity temporarily exceeded, please try again". Likewise 403 covers both bad credentials and models that need a paid plan (5035). Taken from Cloudflare's error table; neither 3040 nor 5035 came up during these tests.
 
 ## Sources
 
 - [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), [Google Cloud free trial](https://docs.cloud.google.com/free)
 - [GPT-Image-2.5 Sunburst (OpenAI docs)](https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst.md), [per-image estimates (CometAPI)](https://www.cometapi.com/gpt-image-2-5-price-api-cost-per-image/)
-- [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [OpenAI compatibility](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/), [REST API get started](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
+- [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [errors](https://developers.cloudflare.com/workers-ai/platform/errors/), [OpenAI compatibility](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/), [REST API get started](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
 - [FLUX.2 klein 4B](https://developers.cloudflare.com/changelog/2026-01-15-flux-2-klein-4b-workers-ai), [FLUX.2 klein 9B](https://developers.cloudflare.com/changelog/2026-01-28-flux-2-klein-9b-workers-ai/), [flux-1-schnell](https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/)
 - [Find account and zone IDs](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)
 - [Best open-source image models 2026](https://www.thundercompute.com/blog/best-open-source-image-generation-models)
